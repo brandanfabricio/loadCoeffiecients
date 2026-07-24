@@ -2,9 +2,8 @@ package scraping
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
+	"io"
 	"strings"
 	"time"
 
@@ -26,173 +25,144 @@ const (
 	CoeficientesSIRTAC  TipoCoeficientes = "3"
 )
 
-type parametrosConsulta struct {
+type ParametrosConsulta struct {
 	Fecha        time.Time
 	Coeficientes TipoCoeficientes
 }
 
-func WebScrapingTest(w http.ResponseWriter, r *http.Request) {
-	parametros, err := parseParametrosConsulta(r, time.Now())
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
+// ParseParametrosConsulta valida los argumentos de terminal y traduce la key
+// pública al identificador que utiliza el formulario web.
+func ParseParametrosConsulta(key, date string, ahora time.Time) (ParametrosConsulta, error) {
+	var coeficientes TipoCoeficientes
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "sircreb":
+		coeficientes = CoeficientesSIRCREB
+	case "sirtac":
+		coeficientes = CoeficientesSIRTAC
+	case "":
+		return ParametrosConsulta{}, fmt.Errorf("el parámetro -key es obligatorio (sircreb o sirtac)")
+	default:
+		return ParametrosConsulta{}, fmt.Errorf("el parámetro -key debe ser sircreb o sirtac")
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-	defer cancel()
+	fecha := ahora
+	if date != "" {
+		var err error
+		fecha, err = time.Parse("2006-01-02", date)
+		if err != nil {
+			return ParametrosConsulta{}, fmt.Errorf("el parámetro -date debe tener el formato YYYY-MM-DD")
+		}
+	}
 
-	fmt.Println("Abriendo la página de consulta...")
+	return ParametrosConsulta{Fecha: fecha, Coeficientes: coeficientes}, nil
+}
+
+// Consultar ejecuta una consulta y devuelve sus resultados sin depender de HTTP.
+func Consultar(ctx context.Context, parametros ParametrosConsulta, log io.Writer) ([]ResultadoJurisdiccion, error) {
+	fmt.Fprintln(log, "Abriendo la página de consulta...")
 	rodBrowser, page, err := browser.OpenPage(
 		ctx,
 		"https://sircreb.comarb.gob.ar/sircreb/contribuyente/",
 	)
 	if err != nil {
-		respondError(w, "Error al abrir la página", err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("error al abrir la página: %w", err)
 	}
 	defer func() {
-		fmt.Println("Cerrando el navegador...")
+		fmt.Fprintln(log, "Cerrando el navegador...")
 		_ = rodBrowser.Close()
-		fmt.Println("Navegador cerrado")
+		fmt.Fprintln(log, "Navegador cerrado")
 	}()
 
 	if err := page.WaitLoad(); err != nil {
-		respondError(w, "Error esperando la carga de la página", err, http.StatusGatewayTimeout)
-		return
+		return nil, fmt.Errorf("error esperando la carga de la página: %w", err)
 	}
-	fmt.Println("Página cargada correctamente")
+	fmt.Fprintln(log, "Página cargada correctamente")
 
-	fmt.Println("Ingresando CUIT: 30-52555824-6")
+	fmt.Fprintln(log, "Ingresando CUIT: 30-52555824-6")
 	cuit, err := page.Element("#cuit")
 	if err != nil {
-		respondError(w, "No se encontró el campo CUIT", err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se encontró el campo CUIT: %w", err)
 	}
 	if err := cuit.Input("30-52555824-6"); err != nil {
-		respondError(w, "No se pudo ingresar el CUIT", err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se pudo ingresar el CUIT: %w", err)
 	}
 
 	anioValor := fmt.Sprintf("%d", parametros.Fecha.Year())
-	fmt.Printf("Seleccionando año: %s\n", anioValor)
+	fmt.Fprintf(log, "Seleccionando año: %s\n", anioValor)
 	anio, err := page.Element("#anio")
 	if err != nil {
-		respondError(w, "No se encontró el selector de año", err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se encontró el selector de año: %w", err)
 	}
 	if err := anio.Select([]string{fmt.Sprintf(`[value="%s"]`, anioValor)}, true, rod.SelectorTypeCSSSector); err != nil {
-		respondError(w, fmt.Sprintf("No se pudo seleccionar el año %s", anioValor), err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se pudo seleccionar el año %s: %w", anioValor, err)
 	}
 
 	mesValor := fmt.Sprintf("%d", int(parametros.Fecha.Month()))
-	fmt.Printf("Seleccionando mes: %s\n", mesValor)
+	fmt.Fprintf(log, "Seleccionando mes: %s\n", mesValor)
 	mes, err := page.Element("#mes")
 	if err != nil {
-		respondError(w, "No se encontró el selector de mes", err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se encontró el selector de mes: %w", err)
 	}
 	if err := mes.Select([]string{fmt.Sprintf(`[value="%s"]`, mesValor)}, true, rod.SelectorTypeCSSSector); err != nil {
-		respondError(w, fmt.Sprintf("No se pudo seleccionar el mes %s", mesValor), err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se pudo seleccionar el mes %s: %w", mesValor, err)
 	}
 
-	fmt.Printf("Seleccionando coeficientes con id %s\n", parametros.Coeficientes)
+	fmt.Fprintf(log, "Seleccionando coeficientes con id %s\n", parametros.Coeficientes)
 	check, err := page.Element(fmt.Sprintf(`[id="%s"]`, parametros.Coeficientes))
 	if err != nil {
-		respondError(w, fmt.Sprintf("No se encontró el check con id %s", parametros.Coeficientes), err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se encontró el check con id %s: %w", parametros.Coeficientes, err)
 	}
 	checked, err := check.Property("checked")
 	if err != nil {
-		respondError(w, "No se pudo consultar el estado del check", err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se pudo consultar el estado del check: %w", err)
 	}
 	if !checked.Bool() {
 		if err := check.Click(proto.InputMouseButtonLeft, 1); err != nil {
-			respondError(w, "No se pudo seleccionar el check", err, http.StatusInternalServerError)
-			return
+			return nil, fmt.Errorf("no se pudo seleccionar el check: %w", err)
 		}
 	}
 
-	fmt.Println("Buscando el botón Consultar...")
+	fmt.Fprintln(log, "Buscando el botón Consultar...")
 	consultar, err := page.Element(".boton.btn.btn-primary")
 	if err != nil {
-		respondError(w, "No se encontró el botón Consultar", err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se encontró el botón Consultar: %w", err)
 	}
 	if err := consultar.ScrollIntoView(); err != nil {
-		respondError(w, "No se pudo desplazar hasta el botón Consultar", err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se pudo desplazar hasta el botón Consultar: %w", err)
 	}
 	if err := consultar.WaitStable(500 * time.Millisecond); err != nil {
-		respondError(w, "El botón Consultar no quedó estable", err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("el botón Consultar no quedó estable: %w", err)
 	}
 
-	fmt.Println("Moviendo el mouse sobre el botón Consultar...")
+	fmt.Fprintln(log, "Moviendo el mouse sobre el botón Consultar...")
 	if err := consultar.Hover(); err != nil {
-		respondError(w, "No se pudo mover el mouse sobre el botón Consultar", err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se pudo mover el mouse sobre el botón Consultar: %w", err)
 	}
 	time.Sleep(300 * time.Millisecond)
 
-	fmt.Println("Realizando doble clic en el botón Consultar...")
+	fmt.Fprintln(log, "Realizando doble clic en el botón Consultar...")
 	if err := consultar.Click(proto.InputMouseButtonLeft, 2); err != nil {
-		respondError(w, "No se pudo hacer doble clic en el botón Consultar", err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se pudo hacer doble clic en el botón Consultar: %w", err)
 	}
 
-	fmt.Println("Esperando la tabla de resultados...")
+	fmt.Fprintln(log, "Esperando la tabla de resultados...")
 	table, err := page.Element(".table")
 	if err != nil {
-		respondError(w, "No se encontró la tabla de resultados", err, http.StatusGatewayTimeout)
-		return
+		return nil, fmt.Errorf("no se encontró la tabla de resultados: %w", err)
 	}
 	if err := table.WaitVisible(); err != nil {
-		respondError(w, "La tabla de resultados no se hizo visible", err, http.StatusGatewayTimeout)
-		return
+		return nil, fmt.Errorf("la tabla de resultados no se hizo visible: %w", err)
 	}
 	if err := table.WaitStable(time.Second); err != nil {
-		respondError(w, "La tabla de resultados no terminó de cargar", err, http.StatusGatewayTimeout)
-		return
+		return nil, fmt.Errorf("la tabla de resultados no terminó de cargar: %w", err)
 	}
 
 	resultados, err := extractResults(table)
 	if err != nil {
-		respondError(w, "No se pudo extraer la tabla", err, http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("no se pudo extraer la tabla: %w", err)
 	}
-	fmt.Printf("Se extrajeron %d jurisdicciones\n", len(resultados))
-
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(resultados); err != nil {
-		fmt.Println("Error al generar la respuesta JSON:", err)
-	}
-}
-
-func parseParametrosConsulta(r *http.Request, ahora time.Time) (parametrosConsulta, error) {
-	coeficientes := TipoCoeficientes(r.URL.Query().Get("coeficientes"))
-	if coeficientes == "" {
-		return parametrosConsulta{}, fmt.Errorf("el parámetro coeficientes es obligatorio (1 = SIRCREB, 3 = SIRTAC)")
-	}
-	if coeficientes != CoeficientesSIRCREB && coeficientes != CoeficientesSIRTAC {
-		return parametrosConsulta{}, fmt.Errorf("el parámetro coeficientes debe ser 1 (SIRCREB) o 3 (SIRTAC)")
-	}
-
-	fecha := ahora
-	if fechaValor := r.URL.Query().Get("fecha"); fechaValor != "" {
-		var err error
-		fecha, err = time.Parse("2006-01-02", fechaValor)
-		if err != nil {
-			return parametrosConsulta{}, fmt.Errorf("el parámetro fecha debe tener el formato AAAA-MM-DD")
-		}
-	}
-
-	return parametrosConsulta{
-		Fecha:        fecha,
-		Coeficientes: coeficientes,
-	}, nil
+	fmt.Fprintf(log, "Se extrajeron %d jurisdicciones\n", len(resultados))
+	return resultados, nil
 }
 
 func extractResults(table *rod.Element) ([]ResultadoJurisdiccion, error) {
@@ -227,9 +197,4 @@ func extractResults(table *rod.Element) ([]ResultadoJurisdiccion, error) {
 	}
 
 	return resultados, nil
-}
-
-func respondError(w http.ResponseWriter, message string, err error, status int) {
-	fmt.Printf("%s: %v\n", message, err)
-	http.Error(w, fmt.Sprintf("%s: %v", message, err), status)
 }

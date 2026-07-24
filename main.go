@@ -1,34 +1,60 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
-	"log"
-	"net/http"
+	"io"
+	"os"
+	"time"
 
 	"loadCoefficients/scraping"
 )
 
 func main() {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/test", scraping.WebScrapingTest)
-
-	fmt.Println("Servidor SIRCREB corriendo en http://localhost:3000")
-	if err := http.ListenAndServe(":3000", addCORSHeaders(mux)); err != nil {
-		log.Fatal(err)
+	if err := run(os.Args[1:], os.Stdout, os.Stderr, time.Now()); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
 	}
 }
 
-func addCORSHeaders(handler http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+func run(args []string, stdout, stderr io.Writer, ahora time.Time) error {
+	flags := flag.NewFlagSet("loadCoefficients", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.Usage = func() {
+		fmt.Fprintln(stderr, "Uso: loadCoefficients -key <sircreb|sirtac> [-date YYYY-MM-DD]")
+		flags.PrintDefaults()
+	}
 
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
+	key := flags.String("key", "", "tipo de coeficiente: sircreb o sirtac (obligatorio)")
+	date := flags.String("date", "", "fecha de consulta en formato YYYY-MM-DD (opcional)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("se recibieron argumentos no reconocidos: %v", flags.Args())
+	}
 
-		handler.ServeHTTP(w, r)
-	})
+	parametros, err := scraping.ParseParametrosConsulta(*key, *date, ahora)
+	if err != nil {
+		flags.Usage()
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	resultados, err := scraping.Consultar(ctx, parametros, stderr)
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(stdout).Encode(resultados); err != nil {
+		return fmt.Errorf("no se pudo generar el resultado JSON: %w", err)
+	}
+	return nil
 }

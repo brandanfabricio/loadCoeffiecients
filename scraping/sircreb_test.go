@@ -1,18 +1,15 @@
 package scraping
 
 import (
-	"net/http/httptest"
 	"testing"
 	"time"
 )
 
 func TestParseParametrosConsultaUsaFechaActual(t *testing.T) {
-	ahora := time.Date(2026, time.July, 1, 15, 30, 0, 0, time.FixedZone("ART", -3*60*60))
-	request := httptest.NewRequest("GET", "/api/test?coeficientes=1", nil)
-
-	parametros, err := parseParametrosConsulta(request, ahora)
+	ahora := time.Date(2026, time.July, 13, 15, 30, 0, 0, time.FixedZone("ART", -3*60*60))
+	parametros, err := ParseParametrosConsulta("sircreb", "", ahora)
 	if err != nil {
-		t.Fatalf("parseParametrosConsulta() error = %v", err)
+		t.Fatalf("ParseParametrosConsulta() error = %v", err)
 	}
 	if parametros.Fecha != ahora {
 		t.Fatalf("Fecha = %v; se esperaba %v", parametros.Fecha, ahora)
@@ -23,11 +20,9 @@ func TestParseParametrosConsultaUsaFechaActual(t *testing.T) {
 }
 
 func TestParseParametrosConsultaUsaFechaRecibida(t *testing.T) {
-	request := httptest.NewRequest("GET", "/api/test?fecha=2025-11-20&coeficientes=3", nil)
-
-	parametros, err := parseParametrosConsulta(request, time.Now())
+	parametros, err := ParseParametrosConsulta("sirtac", "2025-11-20", time.Now())
 	if err != nil {
-		t.Fatalf("parseParametrosConsulta() error = %v", err)
+		t.Fatalf("ParseParametrosConsulta() error = %v", err)
 	}
 	if parametros.Fecha.Year() != 2025 || parametros.Fecha.Month() != time.November || parametros.Fecha.Day() != 20 {
 		t.Fatalf("Fecha = %v; se esperaba 2025-11-20", parametros.Fecha)
@@ -40,18 +35,19 @@ func TestParseParametrosConsultaUsaFechaRecibida(t *testing.T) {
 func TestParseParametrosConsultaValidaParametros(t *testing.T) {
 	tests := []struct {
 		nombre string
-		url    string
+		key    string
+		date   string
 	}{
-		{nombre: "coeficientes ausente", url: "/api/test"},
-		{nombre: "coeficientes inválido", url: "/api/test?coeficientes=2"},
-		{nombre: "fecha inválida", url: "/api/test?coeficientes=1&fecha=01-07-2026"},
+		{nombre: "key ausente"},
+		{nombre: "key inválida", key: "otro"},
+		{nombre: "fecha inválida", key: "sircreb", date: "13-07-2026"},
+		{nombre: "fecha inexistente", key: "sirtac", date: "2026-02-30"},
 	}
 
 	for _, test := range tests {
 		t.Run(test.nombre, func(t *testing.T) {
-			request := httptest.NewRequest("GET", test.url, nil)
-			if _, err := parseParametrosConsulta(request, time.Now()); err == nil {
-				t.Fatal("parseParametrosConsulta() no devolvió error")
+			if _, err := ParseParametrosConsulta(test.key, test.date, time.Now()); err == nil {
+				t.Fatal("ParseParametrosConsulta() no devolvió error")
 			}
 		})
 	}
